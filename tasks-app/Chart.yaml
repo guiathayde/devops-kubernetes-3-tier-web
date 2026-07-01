@@ -1,0 +1,21 @@
+apiVersion: v2
+name: tasks-app
+description: >-
+  Aplicação web de tarefas (arquitetura 3-tier) para Kubernetes/Minikube:
+  frontend (React + Nginx), backend (Node.js + Express) e banco de dados
+  PostgreSQL, publicada via Ingress em k8s.local.
+type: application
+
+# Versão do chart (SemVer). Incrementada a cada alteração no chart/templates.
+version: 0.1.0
+
+# Versão da aplicação implantada (corresponde à tag das imagens no Docker Hub).
+appVersion: "1.0.0"
+
+keywords:
+  - devops
+  - kubernetes
+  - helm
+  - todo
+maintainers:
+  - name: Guilherme César Athayde

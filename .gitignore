@@ -1,0 +1,11 @@
+.DS_Store
+backend/node_modules
+backend/.env
+frontend/node_modules
+frontend/.env
+frontend/dist
+# LaTeX
+docs/*.aux
+docs/*.log
+docs/*.out
+docs/*.toc

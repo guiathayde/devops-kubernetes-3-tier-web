@@ -1,0 +1,24 @@
+
+========================================================================
+  {{ .Chart.Name }} ({{ .Chart.AppVersion }}) implantado com sucesso!
+  Release: {{ .Release.Name }}   |   Namespace: {{ .Release.Namespace }}
+========================================================================
+
+1. Habilite o Ingress no Minikube (caso ainda não tenha feito):
+
+     minikube addons enable ingress
+
+2. Mapeie o host "{{ .Values.ingress.host }}" para o IP do Minikube em /etc/hosts:
+
+     echo "$(minikube ip)  {{ .Values.ingress.host }}" | sudo tee -a /etc/hosts
+
+   (No macOS com driver docker, deixe também rodando: `minikube tunnel`)
+
+3. Acesse a aplicação no navegador:
+
+     http://{{ .Values.ingress.host }}
+
+4. Acompanhe o estado dos recursos criados:
+
+     kubectl get all,ingress,secret,configmap,pvc \
+       -l app.kubernetes.io/part-of={{ include "tasks-app.name" . }}

@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tasks-app.frontend.fullname" . }}-nginx
+  labels:
+    {{- include "tasks-app.labels" . | nindent 4 }}
+    app.kubernetes.io/component: frontend
+data:
+  # Configuração do Nginx do frontend. O alvo do reverse-proxy (/api/) é
+  # resolvido dinamicamente para o Service do backend, evitando "hardcode".
+  default.conf: |
+    server {
+        listen {{ .Values.frontend.containerPort }};
+        server_name _;
+
+        root /usr/share/nginx/html;
+        index index.html;
+
+        location /api/ {
+            proxy_pass http://{{ include "tasks-app.backend.fullname" . }}:{{ .Values.backend.service.port }};
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+    }

@@ -1,0 +1,455 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazil]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{parskip}
+
+
+\definecolor{codebg}{RGB}{245,245,247}
+\definecolor{codekw}{RGB}{0,102,153}
+\definecolor{codestr}{RGB}{163,21,21}
+\definecolor{codecmt}{RGB}{100,100,100}
+\definecolor{linkcolor}{RGB}{40,80,160}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=linkcolor,
+  urlcolor=linkcolor,
+  citecolor=linkcolor
+}
+
+\lstset{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{codekw}\bfseries,
+  stringstyle=\color{codestr},
+  commentstyle=\color{codecmt}\itshape,
+  frame=single,
+  rulecolor=\color{codebg},
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=2,
+  captionpos=b,
+  xleftmargin=0.5em,
+  xrightmargin=0.5em,
+  aboveskip=0.8em,
+  belowskip=0.8em
+}
+
+\lstdefinelanguage{yaml}{
+  keywords={apiVersion,kind,metadata,name,labels,spec,replicas,selector,matchLabels,template,containers,image,imagePullPolicy,ports,containerPort,env,valueFrom,secretKeyRef,envFrom,secretRef,volumeMounts,volumes,configMap,volumeClaimTemplates,accessModes,resources,requests,limits,readinessProbe,livenessProbe,httpGet,exec,command,type,port,targetPort,clusterIP,serviceName,rules,host,http,paths,path,pathType,backend,service,number,ingressClassName,data,stringData,storage,mountPath,subPath},
+  sensitive=true,
+  comment=[l]{\#},
+  morestring=[b]",
+  morestring=[b]'
+}
+
+\lstdefinelanguage{docker}{
+  keywords={FROM,RUN,CMD,LABEL,MAINTAINER,EXPOSE,ENV,ADD,COPY,ENTRYPOINT,VOLUME,USER,WORKDIR,ARG,ONBUILD,STOPSIGNAL,HEALTHCHECK,SHELL,AS},
+  sensitive=true,
+  comment=[l]{\#},
+  morestring=[b]",
+  morestring=[b]'
+}
+
+\lstdefinelanguage{bash}{
+  keywords={minikube,kubectl,helm,docker,curl,echo,sudo,psql},
+  sensitive=true,
+  comment=[l]{\#},
+  morestring=[b]",
+  morestring=[b]'
+}
+
+\title{\vspace{-1.5cm}\textbf{Prática DevOps --- Kubernetes}\\[0.3em]
+\large Implantação de aplicação 3-tier no Minikube com Helm Chart e Ingress}
+\author{Guilherme César Athayde --- RA: 748175\\
+\small UFSCar --- DevOps}
+\date{Julho de 2026}
+
+\begin{document}
+\maketitle
+
+\section{Visão geral da aplicação}
+
+A aplicação reutilizada nesta prática é a mesma desenvolvida e conteinerizada
+no projeto anterior (\textit{Prática com Docker}): uma aplicação web de
+gerenciamento de tarefas (\textit{to-do list}) sob arquitetura clássica de
+três camadas (\textit{three-tier}). O usuário pode criar, listar, marcar como
+concluídas e remover tarefas por meio de uma interface web, com persistência
+em banco de dados relacional.
+
+O objetivo deste projeto é migrar a implantação, antes orquestrada com Docker
+Compose, para um \textbf{cluster Kubernetes} executado localmente com
+\textbf{Minikube}, empacotando toda a aplicação e suas dependências em um
+\textbf{Helm Chart} e publicando o serviço através de um \textbf{Ingress}
+acessível pela URL \url{http://k8s.local}. As imagens da aplicação foram
+\textbf{publicadas no Docker Hub}.
+
+\subsection{Componentes / contêineres}
+
+\begin{center}
+\begin{tabular}{@{}p{2.4cm}p{5.3cm}p{6.4cm}@{}}
+\toprule
+\textbf{Componente} & \textbf{Tecnologia} & \textbf{Imagem} \\
+\midrule
+\texttt{frontend} & React 18 + Vite, servido por Nginx (também atua como \textit{reverse-proxy} de \texttt{/api/}) & \texttt{guiathayde/tasks-frontend:1.0.0} (Docker Hub) \\
+\texttt{backend}  & Node.js 20 + Express (API REST, cliente \texttt{pg}) & \texttt{guiathayde/tasks-backend:1.0.0} (Docker Hub) \\
+\texttt{db}       & PostgreSQL 16 (\textit{alpine}) & \texttt{postgres:16-alpine} (oficial) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+As imagens próprias foram construídas a partir dos \texttt{Dockerfile}s da
+prática anterior e enviadas ao Docker Hub:
+
+\begin{itemize}
+  \item \url{https://hub.docker.com/r/guiathayde/tasks-frontend}
+  \item \url{https://hub.docker.com/r/guiathayde/tasks-backend}
+\end{itemize}
+
+\section{Arquitetura no Kubernetes}
+
+O tráfego externo chega pelo \textbf{Ingress} (host \texttt{k8s.local}), que
+encaminha para o \textit{Service} do frontend. O Nginx do frontend serve a SPA
+e faz \textit{proxy} das chamadas \texttt{/api/} para o \textit{Service} do
+backend; o backend, por sua vez, conecta-se ao PostgreSQL através de um
+\textit{Service headless}. A persistência do banco é garantida por um
+\textit{PersistentVolumeClaim}. As credenciais ficam em um \textit{Secret} e a
+configuração do Nginx em um \textit{ConfigMap}.
+
+\begin{center}
+\begin{lstlisting}[basicstyle=\ttfamily\scriptsize,frame=none,backgroundcolor=\color{white}]
+                                    Cluster Kubernetes (Minikube)
+  +--------------------------------------------------------------------------+
+  |                                                                          |
+  |   Ingress (k8s.local)                                                    |
+  |        |                                                                 |
+  |        v                                                                 |
+  |   Service: tasks-app-frontend (ClusterIP :80)                            |
+  |        |                                                                 |
+  |        v                                                                 |
+  |   Deployment: frontend (2 replicas)  --- Nginx + SPA React               |
+  |        |   (proxy /api/  ->)                          ^                  |
+  |        v                                              | ConfigMap        |
+  |   Service: tasks-app-backend (ClusterIP :3000)     (nginx default.conf)  |
+  |        |                                                                 |
+  |        v                                                                 |
+  |   Deployment: backend (2 replicas)   --- Node.js + Express               |
+  |        |   (DB_* <- Secret)                           ^                  |
+  |        v                                              | Secret           |
+  |   Service: tasks-app-db (headless :5432)         (db credentials)        |
+  |        |                                                                 |
+  |        v                                                                 |
+  |   StatefulSet: db (1 replica)  --- PostgreSQL 16                         |
+  |        |                                                                 |
+  |        v                                                                 |
+  |   PersistentVolumeClaim (1Gi, RWO)  <-- volumeClaimTemplates             |
+  |                                                                          |
+  +--------------------------------------------------------------------------+
+             ^
+   host ---> | http://k8s.local   (via ingress-nginx addon)
+\end{lstlisting}
+\end{center}
+
+\section{Artefatos / objetos Kubernetes utilizados}
+
+A tabela abaixo resume os objetos criados pelo chart e o papel de cada um.
+
+\begin{center}
+\begin{tabular}{@{}p{3.3cm}p{4.2cm}p{6.6cm}@{}}
+\toprule
+\textbf{Objeto} & \textbf{Nome} & \textbf{Função} \\
+\midrule
+\texttt{Deployment}   & \texttt{tasks-app-frontend} & 2 réplicas do Nginx+SPA (\textit{stateless}). \\
+\texttt{Deployment}   & \texttt{tasks-app-backend}  & 2 réplicas da API Express (\textit{stateless}). \\
+\texttt{StatefulSet}  & \texttt{tasks-app-db}       & 1 réplica do PostgreSQL, com identidade e volume estáveis. \\
+\texttt{Service} (ClusterIP) & \texttt{tasks-app-frontend} & Expõe o frontend na porta 80 dentro do cluster. \\
+\texttt{Service} (ClusterIP) & \texttt{tasks-app-backend}  & Expõe a API na porta 3000 dentro do cluster. \\
+\texttt{Service} (headless)  & \texttt{tasks-app-db}       & DNS estável para o pod do banco (porta 5432). \\
+\texttt{Ingress}      & \texttt{tasks-app-ingress}  & Publica o frontend em \texttt{http://k8s.local}. \\
+\texttt{Secret}       & \texttt{tasks-app-db-credentials} & Usuário/senha/nome do banco (base64). \\
+\texttt{ConfigMap}    & \texttt{tasks-app-frontend-nginx} & Configuração do Nginx (\textit{reverse-proxy}). \\
+\texttt{PersistentVolumeClaim} & \texttt{data-tasks-app-db-0} & Volume de 1\,Gi (RWO) para os dados do Postgres. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Deployments (frontend e backend)}
+
+Componentes sem estado, com múltiplas réplicas e \textit{probes} de
+\textit{liveness}/\textit{readiness}. O backend recebe as credenciais do banco
+a partir do \textit{Secret} e o endereço do banco via variável de ambiente:
+
+\begin{lstlisting}[language=yaml,caption={Trecho de backend-deployment.yaml (variáveis a partir do Secret)}]
+env:
+  - name: DB_HOST
+    value: "tasks-app-db"
+  - name: DB_USER
+    valueFrom:
+      secretKeyRef:
+        name: tasks-app-db-credentials
+        key: POSTGRES_USER
+  - name: DB_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: tasks-app-db-credentials
+        key: POSTGRES_PASSWORD
+readinessProbe:
+  httpGet: { path: /api/health, port: http }
+\end{lstlisting}
+
+\subsection{StatefulSet + PersistentVolumeClaim (banco de dados)}
+
+O PostgreSQL foi implantado como \textbf{StatefulSet} (em vez de Deployment)
+por ser um componente \textit{stateful}: garante nome de rede estável
+(\texttt{tasks-app-db-0}) e associa automaticamente um volume persistente por
+meio de \texttt{volumeClaimTemplates}. Assim, os dados sobrevivem à recriação
+do pod.
+
+\begin{lstlisting}[language=yaml,caption={Trecho de db-statefulset.yaml (persistência)}]
+volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 1Gi
+\end{lstlisting}
+
+\subsection{Secret e ConfigMap}
+
+O \textbf{Secret} centraliza as credenciais (\texttt{POSTGRES\_USER},
+\texttt{POSTGRES\_PASSWORD}, \texttt{POSTGRES\_DB}), consumidas tanto pelo
+PostgreSQL (via \texttt{envFrom}) quanto pelo backend (via
+\texttt{secretKeyRef}). O \textbf{ConfigMap} contém o \texttt{default.conf} do
+Nginx, cujo alvo de \textit{proxy} aponta dinamicamente para o \textit{Service}
+do backend --- evitando valores fixos na imagem e desacoplando o frontend do
+nome do backend.
+
+\subsection{Ingress}
+
+O \textbf{Ingress} publica a aplicação no host \texttt{k8s.local},
+encaminhando todo o tráfego \texttt{/} para o \textit{Service} do frontend, em
+conformidade com o padrão apresentado nos tutoriais da disciplina.
+
+\begin{lstlisting}[language=yaml,caption={templates/ingress.yaml (renderizado)}]
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tasks-app-ingress
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: k8s.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: tasks-app-frontend
+                port:
+                  number: 80
+\end{lstlisting}
+
+\section{O Helm Chart}
+
+Toda a implantação é automatizada por um único chart Helm (\texttt{tasks-app}),
+cuja estrutura segue as convenções dos tutoriais da disciplina:
+
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+tasks-app/
+|-- Chart.yaml                      # metadados do chart (v0.1.0, app 1.0.0)
+|-- values.yaml                     # parametros (imagens, replicas, recursos...)
+|-- .helmignore
+`-- templates/
+    |-- _helpers.tpl                # nomes e labels reutilizaveis
+    |-- secret.yaml                 # Secret (credenciais do banco)
+    |-- configmap-nginx.yaml        # ConfigMap (nginx reverse-proxy)
+    |-- db-statefulset.yaml         # StatefulSet do PostgreSQL + PVC
+    |-- db-service.yaml             # Service headless do banco
+    |-- backend-deployment.yaml     # Deployment do backend
+    |-- backend-service.yaml        # Service do backend
+    |-- frontend-deployment.yaml    # Deployment do frontend
+    |-- frontend-service.yaml       # Service do frontend
+    |-- ingress.yaml                # Ingress (k8s.local)
+    `-- NOTES.txt                   # instrucoes pos-instalacao
+\end{lstlisting}
+
+Os valores parametrizáveis (repositório das imagens, número de réplicas,
+recursos, credenciais e host do Ingress) ficam em \texttt{values.yaml},
+permitindo alterar a implantação sem editar os \textit{templates}. As imagens
+são montadas na forma \texttt{docker.io/guiathayde/<img>:<tag>}, apontando para
+o Docker Hub.
+
+\begin{lstlisting}[language=yaml,caption={Trecho de values.yaml}]
+image:
+  registry: docker.io
+  repository: guiathayde
+  pullPolicy: IfNotPresent
+frontend:
+  replicaCount: 2
+  image: { name: tasks-frontend, tag: "1.0.0" }
+backend:
+  replicaCount: 2
+  image: { name: tasks-backend, tag: "1.0.0" }
+postgres:
+  image: postgres:16-alpine
+  persistence: { enabled: true, size: 1Gi }
+ingress:
+  enabled: true
+  className: nginx
+  host: k8s.local
+\end{lstlisting}
+
+\section{Manual de implantação}
+
+\subsection{Pré-requisitos}
+
+\begin{itemize}
+  \item Docker instalado e em execução.
+  \item \texttt{minikube}, \texttt{kubectl} e \texttt{helm} instalados.
+\end{itemize}
+
+\subsection{Passo a passo}
+
+\begin{enumerate}
+  \item Iniciar o cluster e habilitar o Ingress:
+  \begin{lstlisting}[language=bash,basicstyle=\ttfamily\footnotesize,frame=none]
+minikube start
+minikube addons enable ingress
+  \end{lstlisting}
+
+  \item (Opcional) Reconstruir e publicar as imagens no Docker Hub:
+  \begin{lstlisting}[language=bash,basicstyle=\ttfamily\footnotesize,frame=none]
+docker build -t guiathayde/tasks-backend:1.0.0  ./backend
+docker build -t guiathayde/tasks-frontend:1.0.0 ./frontend
+docker push guiathayde/tasks-backend:1.0.0
+docker push guiathayde/tasks-frontend:1.0.0
+  \end{lstlisting}
+
+  \item Instalar o chart:
+  \begin{lstlisting}[language=bash,basicstyle=\ttfamily\footnotesize,frame=none]
+helm install tasks-app ./tasks-app
+kubectl rollout status deploy/tasks-app-backend
+kubectl rollout status deploy/tasks-app-frontend
+kubectl rollout status statefulset/tasks-app-db
+  \end{lstlisting}
+
+  \item Mapear o host \texttt{k8s.local} para o IP do Minikube em
+  \texttt{/etc/hosts}:
+  \begin{lstlisting}[language=bash,basicstyle=\ttfamily\footnotesize,frame=none]
+echo "$(minikube ip)  k8s.local" | sudo tee -a /etc/hosts
+  \end{lstlisting}
+  Observação: no \textbf{macOS/Windows com driver Docker}, o IP do Minikube não
+  é roteável diretamente; nesse caso mapeie \texttt{k8s.local} para
+  \texttt{127.0.0.1} e mantenha \texttt{minikube tunnel} em execução em outro
+  terminal.
+
+  \item Acessar a aplicação no navegador: \url{http://k8s.local}
+\end{enumerate}
+
+\section{Roteiro de testes}
+
+Os testes abaixo foram executados após a implantação. As chamadas HTTP passam
+pelo \textbf{Ingress} (cabeçalho \texttt{Host: k8s.local}), exercitando o
+caminho completo \textit{Ingress $\rightarrow$ frontend $\rightarrow$ backend
+$\rightarrow$ banco}.
+
+\subsection{Teste 1 --- Estado dos recursos}
+
+\begin{lstlisting}[language=bash,basicstyle=\ttfamily\scriptsize,frame=single]
+$ kubectl get pods,svc,ingress,pvc -l app.kubernetes.io/part-of=tasks-app
+NAME                                      READY   STATUS    RESTARTS   AGE
+pod/tasks-app-backend-...-7wm24           1/1     Running   0          2m
+pod/tasks-app-backend-...-vttn4           1/1     Running   0          2m
+pod/tasks-app-db-0                        1/1     Running   0          1m
+pod/tasks-app-frontend-...-rlsj8          1/1     Running   0          2m
+pod/tasks-app-frontend-...-xwt9b          1/1     Running   0          2m
+
+service/tasks-app-backend    ClusterIP   10.97.20.222   3000/TCP
+service/tasks-app-db         ClusterIP   None           5432/TCP
+service/tasks-app-frontend   ClusterIP   10.106.0.228   80/TCP
+
+ingress/tasks-app-ingress    nginx   k8s.local   192.168.49.2   80
+pvc/data-tasks-app-db-0      Bound   ...   1Gi   RWO   standard
+\end{lstlisting}
+\textbf{Resultado:} todos os pods \texttt{Running}, PVC \texttt{Bound},
+Ingress com endereço atribuído. \textbf{OK}.
+
+\subsection{Teste 2 --- Frontend e \textit{health check} via Ingress}
+
+\begin{lstlisting}[language=bash,basicstyle=\ttfamily\scriptsize,frame=single]
+$ curl -s -o /dev/null -w '%{http_code}' -H 'Host: k8s.local' http://<ip>/
+200
+$ curl -s -H 'Host: k8s.local' http://<ip>/       # (trecho)
+<title>Minhas Tarefas</title>
+$ curl -s -H 'Host: k8s.local' http://<ip>/api/health
+{"status":"ok"}
+\end{lstlisting}
+\textbf{Resultado:} SPA servida (HTTP 200) e API respondendo através do
+\textit{reverse-proxy}. \textbf{OK}.
+
+\subsection{Teste 3 --- CRUD de tarefas (API)}
+
+\begin{lstlisting}[language=bash,basicstyle=\ttfamily\scriptsize,frame=single]
+# POST cria
+$ curl ... -X POST -d '{"title":"Estudar Kubernetes"}' .../api/tasks
+{"id":1,"title":"Estudar Kubernetes","done":false,...}
+# GET lista
+$ curl ... .../api/tasks
+[{"id":2,...},{"id":1,"title":"Estudar Kubernetes","done":false,...}]
+# PATCH alterna "done"
+$ curl ... -X PATCH .../api/tasks/1
+{"id":1,"title":"Estudar Kubernetes","done":true,...}
+# DELETE remove (HTTP 204)
+$ curl ... -X DELETE .../api/tasks/2   ->  HTTP 204
+\end{lstlisting}
+\textbf{Resultado:} operações de criar, listar, alternar e remover funcionam
+end-to-end. \textbf{OK}.
+
+\subsection{Teste 4 --- Persistência (PVC)}
+
+\begin{lstlisting}[language=bash,basicstyle=\ttfamily\scriptsize,frame=single]
+$ kubectl delete pod tasks-app-db-0          # StatefulSet recria e re-anexa o PVC
+$ kubectl wait --for=condition=ready pod/tasks-app-db-0
+$ curl -s -H 'Host: k8s.local' http://<ip>/api/tasks
+[{"id":1,"title":"Estudar Kubernetes","done":true,...}]   # dados preservados
+$ kubectl exec tasks-app-db-0 -- psql -U postgres -d tasks -c \
+    "SELECT id,title,done FROM tasks;"
+ id |       title        | done
+----+--------------------+------
+  1 | Estudar Kubernetes | t
+\end{lstlisting}
+\textbf{Resultado:} após reiniciar o pod do banco, os dados foram preservados
+pelo volume persistente. \textbf{OK}.
+
+\section{Atendimento aos requisitos do enunciado}
+
+\begin{itemize}
+  \item \textbf{Cluster Kubernetes local (Minikube):} criado com
+  \texttt{minikube start} e addon \texttt{ingress} habilitado.
+  \item \textbf{Helm Chart:} chart \texttt{tasks-app} automatiza a implantação
+  da aplicação e da dependência (banco), com \texttt{values.yaml}
+  parametrizável e \textit{templates} reutilizáveis.
+  \item \textbf{Uso adequado de objetos Kubernetes:} \texttt{Deployment} (x2),
+  \texttt{StatefulSet}, \texttt{Service} (x3), \texttt{Secret},
+  \texttt{ConfigMap}, \texttt{PersistentVolumeClaim} e \texttt{Ingress}.
+  \item \textbf{Ingress em k8s.local:} a aplicação é publicada e acessível em
+  \url{http://k8s.local}.
+  \item \textbf{Imagens no Docker Hub:} \texttt{guiathayde/tasks-frontend} e
+  \texttt{guiathayde/tasks-backend} (tags \texttt{1.0.0} e \texttt{latest}).
+  \item \textbf{Funcionamento correto:} validado pelo roteiro de testes
+  (frontend, API, CRUD e persistência).
+\end{itemize}
+
+\end{document}

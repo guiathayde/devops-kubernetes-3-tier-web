@@ -1,0 +1,93 @@
+# ==========================================================================
+# values.yaml — valores padrão do chart tasks-app
+# ==========================================================================
+
+# Repositório base das imagens publicadas no Docker Hub.
+# Imagem final = <registry>/<repository>/<image.name>:<image.tag>
+image:
+  registry: docker.io
+  repository: guiathayde
+  pullPolicy: IfNotPresent
+
+# Permitem sobrescrever o nome base dos recursos gerados.
+nameOverride: ""
+fullnameOverride: ""
+
+# --------------------------------------------------------------------------
+# Banco de dados — credenciais e nome do database.
+# Estes valores são materializados em um Secret e consumidos tanto pelo
+# PostgreSQL quanto pelo backend.
+# --------------------------------------------------------------------------
+database:
+  name: tasks
+  user: postgres
+  password: postgres
+
+# --------------------------------------------------------------------------
+# Frontend — React (Vite) servido por Nginx, que também atua como
+# reverse-proxy para o backend (config injetada via ConfigMap).
+# --------------------------------------------------------------------------
+frontend:
+  replicaCount: 2
+  image:
+    name: tasks-frontend
+    tag: "1.0.0"
+  containerPort: 80
+  service:
+    type: ClusterIP
+    port: 80
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+# --------------------------------------------------------------------------
+# Backend — API REST em Node.js + Express.
+# --------------------------------------------------------------------------
+backend:
+  replicaCount: 2
+  image:
+    name: tasks-backend
+    tag: "1.0.0"
+  containerPort: 3000
+  service:
+    type: ClusterIP
+    port: 3000
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 300m
+      memory: 256Mi
+
+# --------------------------------------------------------------------------
+# PostgreSQL — imagem oficial, persistência via volumeClaimTemplates.
+# --------------------------------------------------------------------------
+postgres:
+  image: postgres:16-alpine
+  containerPort: 5432
+  service:
+    port: 5432
+  persistence:
+    enabled: true
+    size: 1Gi
+    # storageClass: standard   # usa a StorageClass padrão do Minikube
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+# --------------------------------------------------------------------------
+# Ingress — publica o frontend em http://k8s.local
+# --------------------------------------------------------------------------
+ingress:
+  enabled: true
+  className: nginx
+  host: k8s.local

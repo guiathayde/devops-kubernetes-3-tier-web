@@ -1,0 +1,8 @@
+# Padrões de arquivos que não devem ser empacotados no chart.
+.DS_Store
+.git/
+.gitignore
+*.tmpl.bak
+*.swp
+*.bak
+*.orig
