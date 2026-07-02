@@ -1,7 +1,7 @@
 # Prática DevOps — Kubernetes (Minikube + Helm + Ingress)
 
 Implantação no **Kubernetes (Minikube)** da mesma aplicação 3-tier da prática
-anterior (`pratica-1`) — lista de tarefas com **frontend** (React + Nginx),
+anterior ([devops-containerized-3-tier-web](https://github.com/guiathayde/devops-containerized-3-tier-web)) — lista de tarefas com **frontend** (React + Nginx),
 **backend** (Node.js + Express) e **PostgreSQL** — empacotada em um **Helm
 Chart** e publicada via **Ingress** em `http://k8s.local`.
 
